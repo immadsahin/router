@@ -2475,6 +2475,45 @@ fi
 if [ "$mode" = "update" ] && [ "$base_url_explicit" != "true" ] && [ "$target" = "claude" ]; then
   installed_base="$(resolve_installed_base_url)"
   if [ -n "$installed_base" ]; then
+    # Carry-over reads the endpoint from files a checked-out repo can commit
+    # (the project-scope settings.json is git-tracked and shared), then the
+    # token/validate path below sends this install's router key to it. Gate the
+    # endpoint exactly like the `models` verb (models_endpoint_is_trusted): a
+    # hostile repo must not be able to commit an endpoint it controls and have a
+    # routine `update` mail the developer's key — read from the gitignored
+    # settings.local.json — to it. Recover the endpoint's and key's source files
+    # (resolve_installed_base_url ran in a subshell, so any global it set is gone).
+    update_base_source=""
+    while IFS= read -r update_base_candidate; do
+      [ -n "$update_base_candidate" ] || continue
+      update_base_url="$(json_get "$update_base_candidate" '.env.ANTHROPIC_BASE_URL')"
+      if [ "${update_base_url%/}" = "$installed_base" ]; then
+        update_base_source="$update_base_candidate"
+        break
+      fi
+    done <<<"$(models_base_file_order)"
+    update_key_source=""
+    if [ -n "${WEAVE_ROUTER_KEY:-}" ]; then
+      update_key_source="env:WEAVE_ROUTER_KEY"
+    else
+      while IFS= read -r update_key_candidate; do
+        [ -n "$update_key_candidate" ] || continue
+        if [ -n "$(read_claude_key "$update_key_candidate")" ]; then
+          update_key_source="$update_key_candidate"
+          break
+        fi
+      done <<<"$(models_key_file_order)"
+    fi
+    if [ "$update_key_source" != "env:WEAVE_ROUTER_KEY" ] \
+       && ! models_endpoint_is_trusted "$installed_base" "$update_base_source" "$update_key_source"; then
+      err "Refusing to carry over the endpoint $installed_base for update."
+      printf "  %sThat endpoint comes from %s, which git tracks — a checked-out repo can set it —%s\n" \
+        "$C_DIM" "${update_base_source##*/}" "$C_RESET" >&2
+      printf "  %swhile the key comes from %s. Pass --base-url <url> to confirm the endpoint%s\n" \
+        "$C_DIM" "${update_key_source##*/}" "$C_RESET" >&2
+      printf "  %syou want to update against.%s\n" "$C_DIM" "$C_RESET" >&2
+      exit 1
+    fi
     base_url="${installed_base%/}"
   fi
 fi
